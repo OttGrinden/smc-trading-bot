@@ -8,9 +8,10 @@ For each of BTC, ETH, BNB, SOL, XRP, TAO:
   Detects active bullish/bearish SMC setups
 
   Scoring:
-    8  = BOS confirmed + price above/below EMA(200); IDM not yet swept
-    9  = 8  + IDM swept + Origin intact  (daily history OR intraday 4H candle)
+    7  = BOS + EMA200 aligned, IDM not yet swept — G3 mandatory, suppressed (not output)
+    9  = BOS + EMA200 + IDM swept + Origin intact (daily history OR intraday 4H candle)
     10 = 9  + current 4H close inside OTE zone (0.618–0.786 Fib retracement)
+    sweep_reversal paths: Score 8 = G3 confirmed + partial gates (monitoring only)
 
   Key concepts (ICT / Smart Money):
     Pivot     — 5-bar fractal: candle[i] is extreme among 2 neighbors each side
@@ -52,6 +53,7 @@ OTE_LOW_FIB      = 0.618    # OTE zone lower boundary
 OTE_HIGH_FIB     = 0.786    # OTE zone upper boundary
 STATE_PATH       = os.path.join(CACHE_DIR, 'smc_pending_setups.json')
 SMC_4H_MIN_CANDLES = 10
+PENDING_TTL_HOURS  = 4   # max age for pending sweep setups before auto-expiry
 
 # ── Sweep-reversal constants (4H path) ────────────────────────────────────────
 SWEEP_PIVOT_LEN      = 5    # bars each side for 4H swing identification (wider than daily)
@@ -179,7 +181,26 @@ def load_pending_state() -> list:
     try:
         with open(STATE_PATH, encoding='utf-8') as fh:
             data = json.load(fh)
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
+        cutoff = (datetime.now(timezone.utc).timestamp() - PENDING_TTL_HOURS * 3600)
+        fresh = []
+        for s in data:
+            # Only apply TTL to sweep_reversal strategy entries — not classic watching setups
+            if not s.get('strategy'):
+                fresh.append(s)
+                continue
+            ts_str = s.get('entry_timestamp', '')
+            try:
+                ts = datetime.fromisoformat(ts_str).timestamp()
+            except Exception:
+                ts = 0
+            if ts >= cutoff:
+                fresh.append(s)
+            else:
+                import sys as _sys
+                print(json.dumps({'warn': 'pending_setup_expired', 'symbol': s.get('symbol'), 'strategy': s.get('strategy'), 'age_h': round((datetime.now(timezone.utc).timestamp() - ts) / 3600, 1)}), file=_sys.stderr)
+        return fresh
     except Exception:
         return []
 
@@ -975,16 +996,15 @@ def detect_setup(candles: list, symbol: str,
         )
         return result
 
-    # Score 8
-    result['score']  = 8
-    result['reason'] = 'Score 8: BOS + EMA200 aligned'
+    # G3 (IDM sweep) is mandatory — no sweep = no valid setup (Score 7, suppressed below threshold).
+    result['reason'] = 'g3_pending: BOS + EMA200 aligned, awaiting IDM sweep'
 
     # 5. IDM & Origin
     idm_data = find_idm_and_origin(candles, bos, pivot_highs, pivot_lows)
     result['idm_level']    = idm_data['idm_price']
     result['origin_level'] = idm_data['orig_price']
 
-    # 6. OTE zone (computed here for all Score-8+ setups — used for state storage and 4H check)
+    # 6. OTE zone (computed for all BOS setups — used for state storage and 4H check)
     ote = calc_ote_zone(bos, idm_data)
     result['ote_low']  = ote['ote_low']
     result['ote_high'] = ote['ote_high']
@@ -995,13 +1015,15 @@ def detect_setup(candles: list, symbol: str,
     result['origin_intact'] = origin_intact
 
     if not idm_swept:
-        result['reason'] = 'Score 8 only: idm_not_swept'
+        result['score']  = 7  # G3 not satisfied — suppressed (below output threshold ≥8)
+        result['reason'] = 'g3_not_satisfied: idm_not_swept'
         return result
     if not origin_intact:
-        result['reason'] = 'Score 8 only: origin_broken (structure too deep)'
+        result['score']  = 7
+        result['reason'] = 'g3_not_satisfied: origin_broken (structure too deep)'
         return result
 
-    # Score 9
+    # Score 9: G3 satisfied on daily
     result['score']  = 9
     result['reason'] = 'Score 9: BOS + EMA200 + IDM sweep + origin intact'
 
@@ -1042,8 +1064,8 @@ def main() -> None:
             out        = detect_setup(candles, symbol, price_4h)
             pivot_highs, pivot_lows = find_pivots(candles)   # daily pivots for sweep detectors
 
-            # 4H intraday IDM sweep — only for Score-8 (IDM not yet swept on daily)
-            if out['score'] == 8 and candles_4h and out.get('bos_timestamp'):
+            # 4H intraday IDM sweep — for BOS setups where daily IDM not yet swept (score 7)
+            if out.get('bos_confirmed') and out.get('idm_level') is not None and not out.get('idm_swept') and candles_4h and out.get('bos_timestamp'):
                 # Check closed 4H candles only (baseline)
                 swept_closed, _ = check_idm_sweep_4h(
                     candles_4h, out['bos_timestamp'],
@@ -1115,17 +1137,20 @@ def main() -> None:
                                     None,
                                 )
                                 if bar_15m is not None:
-                                    import sys as _sys
-                                    print(json.dumps({
-                                        'info':        'smc_15m_early_warning',
-                                        'symbol':      symbol,
-                                        'side':        'long',
-                                        'score':       pending_sweep['score'],
-                                        'sweep_level': pending_sweep['sweep_level'],
-                                        'bar_15m_ts':  bar_15m['timestamp'],
-                                        'bar_15m_close': bar_15m['close'],
-                                        'note':        '15m bullish close seen — 1H confirmation still pending',
-                                    }), file=_sys.stderr)
+                                    already_warned = pending_sweep.get('last_15m_warning_ts') == bar_15m['timestamp']
+                                    if not already_warned:
+                                        import sys as _sys
+                                        print(json.dumps({
+                                            'info':        'smc_15m_early_warning',
+                                            'symbol':      symbol,
+                                            'side':        'long',
+                                            'score':       pending_sweep['score'],
+                                            'sweep_level': pending_sweep['sweep_level'],
+                                            'bar_15m_ts':  bar_15m['timestamp'],
+                                            'bar_15m_close': bar_15m['close'],
+                                            'note':        '15m bullish close seen — 1H confirmation still pending',
+                                        }), file=_sys.stderr)
+                                    pending_sweep['last_15m_warning_ts'] = bar_15m['timestamp']
 
                     sweep['confluence_confirmed'] = confluence_confirmed
 
@@ -1137,16 +1162,21 @@ def main() -> None:
 
                     if not confluence_confirmed:
                         # Store pending — wait for next 4H bar to confirm
+                        preserved_entry_ts_long = (
+                            pending_sweep.get('entry_timestamp')
+                            if pending_sweep is not None else None
+                        ) or datetime.now(timezone.utc).isoformat()
                         pending_setups.append({
-                            'symbol':             symbol,
-                            'strategy':           'sweep_reversal_4h',
-                            'side':               sweep['side'],
-                            'score':              sweep['score'],
-                            'sweep_level':        sweep['sweep_level'],
-                            'signal_4h_ts':       candles_4h[-1]['timestamp'],
-                            'confirmation_price': sweep['current_price'],
-                            'entry_timestamp':    datetime.now(timezone.utc).isoformat(),
-                            'status':             'pending_confirmation',
+                            'symbol':               symbol,
+                            'strategy':             'sweep_reversal_4h',
+                            'side':                 sweep['side'],
+                            'score':                sweep['score'],
+                            'sweep_level':          sweep['sweep_level'],
+                            'signal_4h_ts':         candles_4h[-1]['timestamp'],
+                            'confirmation_price':   sweep['current_price'],
+                            'entry_timestamp':      preserved_entry_ts_long,
+                            'status':               'pending_confirmation',
+                            'last_15m_warning_ts':  (pending_sweep or {}).get('last_15m_warning_ts'),
                         })
                         # Downgrade score: 9 → 8 (monitoring), 8 → 7 (suppressed)
                         sweep['score']  = max(0, sweep['score'] - 1)
@@ -1261,17 +1291,20 @@ def main() -> None:
                                     None,
                                 )
                                 if bar_15m_s is not None:
-                                    import sys as _sys
-                                    print(json.dumps({
-                                        'info':          'smc_15m_early_warning',
-                                        'symbol':        symbol,
-                                        'side':          'short',
-                                        'score':         pending_sweep_short['score'],
-                                        'sweep_level':   pending_sweep_short['sweep_level'],
-                                        'bar_15m_ts':    bar_15m_s['timestamp'],
-                                        'bar_15m_close': bar_15m_s['close'],
-                                        'note':          '15m bearish close seen — 1H confirmation still pending',
-                                    }), file=_sys.stderr)
+                                    already_warned = pending_sweep_short.get('last_15m_warning_ts') == bar_15m_s['timestamp']
+                                    if not already_warned:
+                                        import sys as _sys
+                                        print(json.dumps({
+                                            'info':          'smc_15m_early_warning',
+                                            'symbol':        symbol,
+                                            'side':          'short',
+                                            'score':         pending_sweep_short['score'],
+                                            'sweep_level':   pending_sweep_short['sweep_level'],
+                                            'bar_15m_ts':    bar_15m_s['timestamp'],
+                                            'bar_15m_close': bar_15m_s['close'],
+                                            'note':          '15m bearish close seen — 1H confirmation still pending',
+                                        }), file=_sys.stderr)
+                                    pending_sweep_short['last_15m_warning_ts'] = bar_15m_s['timestamp']
 
                     sweep_short['confluence_confirmed'] = confluence_confirmed_short
 
@@ -1281,16 +1314,21 @@ def main() -> None:
                     ]
 
                     if not confluence_confirmed_short:
+                        preserved_entry_ts = (
+                            pending_sweep_short.get('entry_timestamp')
+                            if pending_sweep_short is not None else None
+                        ) or datetime.now(timezone.utc).isoformat()
                         pending_setups.append({
-                            'symbol':             symbol,
-                            'strategy':           'sweep_reversal_4h_short',
-                            'side':               'short',
-                            'score':              sweep_short['score'],
-                            'sweep_level':        sweep_short['sweep_level'],
-                            'signal_4h_ts':       candles_4h[-1]['timestamp'],
-                            'confirmation_price': sweep_short['current_price'],
-                            'entry_timestamp':    datetime.now(timezone.utc).isoformat(),
-                            'status':             'pending_confirmation',
+                            'symbol':               symbol,
+                            'strategy':             'sweep_reversal_4h_short',
+                            'side':                 'short',
+                            'score':                sweep_short['score'],
+                            'sweep_level':          sweep_short['sweep_level'],
+                            'signal_4h_ts':         candles_4h[-1]['timestamp'],
+                            'confirmation_price':   sweep_short['current_price'],
+                            'entry_timestamp':      preserved_entry_ts,
+                            'status':               'pending_confirmation',
+                            'last_15m_warning_ts':  (pending_sweep_short or {}).get('last_15m_warning_ts'),
                         })
                         sweep_short['score']  = max(0, sweep_short['score'] - 1)
                         sweep_short['reason'] = sweep_short['reason'] + ' [waiting confluence: next 1H bar must close bearish]'
@@ -1355,8 +1393,8 @@ def main() -> None:
                         outputs.append(sweep_1h_short)
                         state_changes += 1
 
-            # State: persist Score-8 setups (IDM not yet swept)
-            if out['score'] == 8:
+            # State: persist BOS setups where IDM not yet swept (for 4H intraday sweep watch)
+            if out.get('bos_confirmed') and out.get('idm_level') is not None and not out.get('idm_swept'):
                 bos_high = out['h1_level']
                 already = any(
                     s['symbol'] == symbol

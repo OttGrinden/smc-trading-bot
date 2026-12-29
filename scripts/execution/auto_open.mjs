@@ -23,7 +23,7 @@ import { fileURLToPath }     from 'node:url';
 
 import {
   loadOrInit, save, recompute, appendHistory, appendLedger,
-  usdToEur, EUR_USD_RATE,
+  usdToEur, EUR_USD_RATE, _setTestPaths,
 } from './portfolio/portfolio_state.mjs';
 import { PaperBroker } from './paper_broker.mjs';
 import { auditLog }    from './audit_log.mjs';
@@ -94,7 +94,13 @@ const tStark   = args.tStark === true || args.tStark === 'true';
 const notionalOverride = args.notionalEur ? parseFloat(args.notionalEur) : null;
 const priceUsdOverride = args.priceUsd   ? parseFloat(args.priceUsd)   : null;
 const bypassCeiling8   = args.bypassDirectionFlipCeiling8 === true || args.bypassDirectionFlipCeiling8 === 'true';
+const statePath        = args.statePath ? String(args.statePath) : null;
 const runId    = `auto_${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '_')}`;
+
+// Test isolation: --state-path redirects reads/writes to a scratch file (use with --dry-run).
+if (statePath != null) {
+  _setTestPaths({ state: statePath, history: statePath + '.hist.jsonl', ledger: statePath + '.ledger.jsonl' });
+}
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
@@ -103,7 +109,8 @@ if (!symbol)                                              errors.push('--symbol 
 if (!side || !['long', 'short'].includes(side))           errors.push('--side must be "long" or "short"');
 if (score == null || isNaN(score))                        errors.push('--score is required (integer 6–10)');
 else if (score < 6 || score > 10)                         errors.push('--score must be 6–10 (below 6 = not tradeable)');
-else if (score < 9)                                       errors.push(`--score ${score} too low for auto_open — Score ≥ 9 required (Score 8 = monitoring only, no auto_open)`);
+else if (score < 9 && !(score === 8 && typeof reason === 'string' && reason.startsWith('heatmap_')))
+                                                          errors.push(`--score ${score} too low for auto_open — Score ≥ 9 required (Score 8 = monitoring only); exception: heatmap_ entries allowed at Score 8`);
 else if (side === 'long' && score < 8)                    errors.push('--score for LONG must be ≥ 8 (LONG min-score policy — requires K=ja catalyst)');
 if (side === 'long' && sector === 'ai_infrastructure')    errors.push('LONG ai_infrastructure blocked — sector WR 0%, -134 EUR over 5 trades; use SHORT side or wait for sector recovery');
 if (!reason)                                              errors.push('--reason is required');
@@ -281,16 +288,21 @@ const blocked = (state.blocked_symbols || []).find(b =>
   (b.blocked_until == null || new Date(b.blocked_until) > now)
 );
 if (blocked) {
-  // SMC/Level Score 9+ can bypass direction_flip_ceiling8 blocks.
-  // These blocks were created by a score-≤8 signal; a score-9 conviction overrides them.
-  // bypassCeiling8 is only set by smc_scan.mjs for Score 9+ signals — never by heatmap_trader.
-  const isCeiling8Block = /direction_flip.*ceiling8/i.test(blocked.reason ?? '');
-  if (bypassCeiling8 && isCeiling8Block) {
+  // Score ≥ 9 auto-bypasses ceiling8-type blocks (direction_flip or policy_violation).
+  // These blocks stem from prior ≤8-score signals; a fully-validated Score 9 conviction
+  // is not revenge trading and must not be blocked by an inferior prior signal.
+  // The --bypass-direction-flip-ceiling8 flag is defense-in-depth (caller may set it too),
+  // but Score ≥ 9 triggers the bypass unconditionally — no flag required.
+  const isCeiling8Block = /direction_flip.*ceiling8/i.test(blocked.reason ?? '')
+    || /policy_violation_score8/i.test(blocked.reason ?? '');
+  const shouldBypass = isCeiling8Block && (score >= 9 || bypassCeiling8);
+  if (shouldBypass) {
     process.stderr.write(JSON.stringify({
       info:         'policy_gate_ceiling8_bypass',
       symbol, side, score,
       block_reason: blocked.reason,
-      note:         'direction_flip_ceiling8 block overridden by Score 9+ SMC signal',
+      bypass_trigger: score >= 9 ? 'score_gte_9' : 'explicit_flag',
+      note:         'ceiling8-type block overridden by Score 9+ conviction',
     }) + '\n');
   } else {
     policyErrors.push(`symbol_blocked: ${symbol} ${side} — reason: ${blocked.reason}` +
@@ -311,6 +323,37 @@ if (isHeatmapEntry && !isHeatmapLong) {
     policyErrors.push(`rr_gate_failed: no structural TP found for ${symbol} — cannot verify R/R ≥ 2.0 (G7)`);
   } else if (structTp.rr < 2.0) {
     policyErrors.push(`rr_gate_failed: R/R ${structTp.rr.toFixed(2)} < 2.0 (G7 minimum) — nearest S/R too close to entry`);
+  }
+}
+
+// Gate 6: SL cooldown — no re-entry within 6h of a stop_loss_hit on same symbol+side
+{
+  const SL_COOLDOWN_HOURS = 6;
+  const ledgerPath = path.join(__dirname, '../../trading/execution/portfolio/trade_ledger.jsonl');
+  if (fs.existsSync(ledgerPath)) {
+    try {
+      const lines = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').filter(Boolean);
+      const cutoff = new Date(Date.now() - SL_COOLDOWN_HOURS * 3_600_000);
+      let recentSLEvent = null;
+      for (let i = lines.length - 1; i >= Math.max(0, lines.length - 300); i--) {
+        try {
+          const e = JSON.parse(lines[i]);
+          if (e.event === 'close' && e.symbol === symbol && e.side === side &&
+              e.reason === 'stop_loss_hit' && new Date(e.ts) > cutoff) {
+            recentSLEvent = e;
+            break;
+          }
+        } catch { /* skip malformed line */ }
+      }
+      if (recentSLEvent) {
+        const hrsAgo   = ((Date.now() - new Date(recentSLEvent.ts).getTime()) / 3_600_000).toFixed(1);
+        const unblockAt = new Date(new Date(recentSLEvent.ts).getTime() + SL_COOLDOWN_HOURS * 3_600_000)
+          .toISOString().slice(0, 16).replace('T', ' ');
+        policyErrors.push(
+          `sl_cooldown: ${symbol} ${side} SL hit ${hrsAgo}h ago — cooldown ${SL_COOLDOWN_HOURS}h, re-entry blocked until ${unblockAt} UTC`
+        );
+      }
+    } catch { /* non-fatal: if ledger unreadable, skip cooldown check */ }
   }
 }
 

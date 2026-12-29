@@ -19,7 +19,7 @@
  *   node macro_trader.mjs                  — single run
  *   node macro_trader.mjs --monitor        — loop (interval seconds)
  *   node macro_trader.mjs --interval 1800  — loop interval in seconds (default 1800)
- *   node macro_trader.mjs --min-score 8    — min score to trade (default 8)
+ *   node macro_trader.mjs --min-score 9    — min score to trade (default 9)
  *   node macro_trader.mjs --symbols BTC,ETH
  *   node macro_trader.mjs --dry-run        — simulate, no writes
  */
@@ -49,8 +49,8 @@ const MIN_CASH_PCT    = 0.20;  // 20% NAV floor
 const RISK_BUDGET_PCT = 0.06;  // 6% NAV total at-risk budget
 const MAX_POSITIONS   = 5;
 
-// Position size by score (% of NAV)
-const SIZE_BY_SCORE = { 10: 0.07, 9: 0.06, 8: 0.05 };
+// Position size by score (% of NAV) — Score 8 removed: minScore ≥ 9 required
+const SIZE_BY_SCORE = { 10: 0.07, 9: 0.06 };
 const MIN_NOTIONAL_EUR = 50;
 const MAX_NOTIONAL_EUR = 200;
 
@@ -62,7 +62,7 @@ function parseArgs(argv) {
     monitor:  argv.includes('--monitor'),
     dryRun:   argv.includes('--dry-run'),
     interval: parseInt(get('--interval', '1800'), 10),
-    minScore: parseInt(get('--min-score', '8'),  10),
+    minScore: parseInt(get('--min-score', '9'),  10),
     symbols:  get('--symbols', 'BTC,ETH').split(',').map(s => s.trim().toUpperCase()),
   };
 }

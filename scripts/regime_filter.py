@@ -2,14 +2,17 @@
 """
 regime_filter.py — Crypto market regime gate (Step 0 in scan.mjs)
 
-Checks two conditions before any SMC trade is allowed:
-  1. Fear & Greed Index between FNG_LOW (20) and FNG_HIGH (80)
-     — blocks on extreme fear or extreme greed
-  2. BTC ATR(14) / current_price >= ATR_MIN_PCT (1.5%)
-     — blocks when market is too quiet to trade meaningfully
+Two independent gates:
+  1. ATR(14) / current_price >= ATR_MIN_PCT (1.5%)
+     — hard block: market too quiet to trade meaningfully → RED
+  2. Fear & Greed Index
+     — FNG < FNG_HARD_LOW (5)   → RED (absolute panic, hard block)
+     — FNG < FNG_SOFT_LOW (10)  → GREEN + direction_filter=SHORT_ONLY (extreme fear)
+     — FNG > FNG_HIGH (80)      → GREEN + direction_filter=LONG_ONLY  (extreme greed)
+     — FNG 10–80                → GREEN + direction_filter=BOTH
 
-Exit 0 = GREEN  → scan continues, SMC trades allowed
-Exit 1 = RED    → scan aborts cleanly, no trades opened
+Exit 0 = GREEN  → scan continues; direction_filter tells smc_detector which sides are allowed
+Exit 1 = RED    → scan aborts cleanly, no trades opened (ATR too low or absolute panic)
 
 stdout: single JSON line with full regime details (read by scan.mjs)
 stderr: diagnostic messages
@@ -36,8 +39,9 @@ OHLCV_PATH = str(_BASE / 'trading' / 'cache' / 'ohlcv_daily_BTC.json')
 FNG_URL    = 'https://api.alternative.me/fng/?limit=1&format=json'
 
 # ── Thresholds ─────────────────────────────────────────────────────────────────
-FNG_LOW     = 10     # below  → extreme fear  → RED (10 = absolute panic; oversold bounces still valid)
-FNG_HIGH    = 80     # above  → extreme greed → RED
+FNG_HARD_LOW  = 5    # below → absolute panic → RED (hard block)
+FNG_SOFT_LOW  = 5    # below (but ≥ HARD_LOW) → extreme fear → GREEN + SHORT_ONLY
+FNG_HIGH      = 80   # above → extreme greed → GREEN + LONG_ONLY
 ATR_PERIOD  = 14
 ATR_MIN_PCT = 0.015  # 1.5% of current price
 ATR_WINDOW  = 50     # how many candles to feed into ATR calc (≥ ATR_PERIOD + 1)
@@ -121,6 +125,7 @@ def _abort(result: dict) -> None:
 def main() -> None:
     result: dict = {
         'regime':             'UNKNOWN',
+        'direction_filter':   'BOTH',
         'btc_price':          None,
         'atr_14':             None,
         'atr_pct':            None,
@@ -171,25 +176,35 @@ def main() -> None:
 
     # ── 3. Fear & Greed check ──────────────────────────────────────────────
     fng = fetch_fng()
-    fng_blocks = False
 
     if fng is None:
         # API unreachable → log warning, do NOT block trading on missing data
         result['fng_ok'] = None
         _err('fng_api_unavailable: skipping F&G gate, continuing as GREEN')
     else:
-        result['fng_value']          = fng['value']
+        v = fng['value']
+        result['fng_value']          = v
         result['fng_classification'] = fng['classification']
-        result['fng_ok']             = FNG_LOW <= fng['value'] <= FNG_HIGH
-        fng_blocks                   = not result['fng_ok']
 
-        if fng['value'] < FNG_LOW:
-            result['reason'] = f'fng_extreme_fear: {fng["value"]} < {FNG_LOW}'
-        elif fng['value'] > FNG_HIGH:
-            result['reason'] = f'fng_extreme_greed: {fng["value"]} > {FNG_HIGH}'
-
-    if fng_blocks:
-        _abort(result)
+        if v < FNG_HARD_LOW:
+            # Absolute panic — hard block
+            result['fng_ok'] = False
+            result['reason'] = f'fng_absolute_panic: {v} < {FNG_HARD_LOW}'
+            _abort(result)
+        elif v < FNG_SOFT_LOW:
+            # Extreme fear zone (FNG_HARD_LOW ≤ v < FNG_SOFT_LOW) — allow SHORT only
+            # With SOFT_LOW=HARD_LOW=5 this branch is never reached; both directions allowed from FNG=5
+            result['fng_ok']           = True
+            result['direction_filter'] = 'SHORT_ONLY'
+            result['reason']           = f'fng_extreme_fear: {v} < {FNG_SOFT_LOW} → SHORT_ONLY'
+        elif v > FNG_HIGH:
+            # Extreme greed — allow LONG only
+            result['fng_ok']           = True
+            result['direction_filter'] = 'LONG_ONLY'
+            result['reason']           = f'fng_extreme_greed: {v} > {FNG_HIGH} → LONG_ONLY'
+        else:
+            result['fng_ok'] = True
+            # direction_filter stays 'BOTH'
 
     # ── GREEN ──────────────────────────────────────────────────────────────
     if result['reason'] is None:

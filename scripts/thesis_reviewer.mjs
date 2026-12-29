@@ -67,7 +67,7 @@ try {
   process.exit(0);
 }
 
-const { symbol, score, side, entry_price, h1_price, idm_price, origin_price, ote_low, ote_high, reason: smcReason } = signal;
+const { symbol, score, side, entry_price, h1_price, idm_price, origin_price, ote_low, ote_high, in_ote, reason: smcReason } = signal;
 
 // --- Load cache data (fail-soft) ---
 function loadJSON(path) {
@@ -137,7 +137,7 @@ structurally blocks the TP path, OR G7=False/RR < 1.5.`;
 const direction = (side ?? 'long').toUpperCase();
 const USER = `SMC Signal — ${symbol} ${direction} @ $${entry_price ?? 'n/a'}
 BOS ref: $${h1_price ?? 'n/a'} | IDM swept: $${idm_price ?? 'n/a'} | Origin: $${origin_price ?? 'n/a'}
-OTE zone: $${ote_low ?? 'n/a'} – $${ote_high ?? 'n/a'}
+Entry zone (OTE): $${ote_low ?? 'n/a'} – $${ote_high ?? 'n/a'} [price ${in_ote === true ? 'IS in OTE ✓' : in_ote === false ? 'NOT in OTE' : 'OTE check n/a'}] — NOTE: OTE is the ENTRY zone, NOT the TP target
 SMC score: ${score} | Reason: ${smcReason ?? 'n/a'}
 
 Nearest sell wall: ${sellStr}

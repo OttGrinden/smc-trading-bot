@@ -72,7 +72,8 @@ function softPyStep(scriptName, label) {
   }
   if (result.error || result.status !== 0) {
     const detail = result.error?.message ?? `exit ${result.status}`;
-    process.stderr.write(JSON.stringify({ warn: 'scan_step_warn', label, script: scriptName, detail, note: 'non-fatal — scan continues' }) + '\n');
+    const warnKey = label === 'regime_filter' ? 'scan_step_regime_gate' : 'scan_step_warn';
+    process.stderr.write(JSON.stringify({ warn: warnKey, label, script: scriptName, detail, note: 'non-fatal — scan continues' }) + '\n');
     return null;
   }
   process.stderr.write(JSON.stringify({ info: 'scan_step_done', label }) + '\n');
@@ -106,20 +107,23 @@ if (levelRaw) {
 }
 
 // 4. SMC Regime Filter
-let smcGreen = false;
-let fngValue  = null;
+let smcGreen       = false;
+let fngValue       = null;
+let directionFilter = 'BOTH';
 const regimeRaw = softPyStep('regime_filter.py', 'regime_filter');
 if (regimeRaw) {
   try {
     const regime = JSON.parse(regimeRaw.trim());
-    smcGreen = regime.regime === 'GREEN';
-    fngValue  = regime.fng_value ?? null;
+    smcGreen        = regime.regime === 'GREEN';
+    fngValue        = regime.fng_value ?? null;
+    directionFilter = regime.direction_filter ?? 'BOTH';
     process.stderr.write(JSON.stringify({
-      info:      'regime_filter_result',
-      regime:    regime.regime,
-      fng_value: regime.fng_value,
-      atr_pct:   regime.atr_pct,
-      reason:    regime.reason,
+      info:             'regime_filter_result',
+      regime:           regime.regime,
+      direction_filter: directionFilter,
+      fng_value:        regime.fng_value,
+      atr_pct:          regime.atr_pct,
+      reason:           regime.reason,
     }) + '\n');
   } catch (e) {
     process.stderr.write(JSON.stringify({ warn: 'regime_filter_parse_error', detail: e.message }) + '\n');
@@ -146,13 +150,95 @@ if (smcGreen) {
   process.stderr.write(JSON.stringify({ info: 'smc_detector_skipped', reason: smcGreen ? 'regime_parse_failed' : 'regime_RED' }) + '\n');
 }
 
+// 5. Direction filter — suppress signals that contradict the FNG directional gate
+if (directionFilter !== 'BOTH' && smcSignals.length > 0) {
+  smcSignals = smcSignals.filter(sig => {
+    const suppress =
+      (directionFilter === 'SHORT_ONLY' && sig.side === 'long') ||
+      (directionFilter === 'LONG_ONLY'  && sig.side === 'short');
+    if (suppress) {
+      process.stderr.write(JSON.stringify({
+        warn:             'smc_signal_suppressed_direction_filter',
+        symbol:           sig.symbol,
+        side:             sig.side,
+        score:            sig.score,
+        direction_filter: directionFilter,
+      }) + '\n');
+    }
+    return !suppress;
+  });
+}
+
+// 5a. Bidirectional Conflict Filter — Symbol mit Score ≥ 8 in BEIDEN Richtungen.
+// Regel: höherer Score gewinnt immer (asymmetrisch). Gleicher Score auf beiden Seiten = echte
+// Konsolidierung → beide supprimiert.
+//
+// Score 9 = alle Gates bestätigt. Score 8 = mind. 1 Gate fehlt (z.B. G7 R/R < 1:2 = nicht handelbar).
+// Ein nicht-handelbares Signal darf kein höher validiertes Setup blockieren (gilt auch Score 10 vs 9).
+const conflictSymbols = new Set(
+  smcSignals
+    .filter(s => smcSignals.some(o => o.symbol === s.symbol && o.side !== s.side))
+    .map(s => s.symbol)
+);
+const smcSignalsFiltered = smcSignals.filter(sig => {
+  if (!conflictSymbols.has(sig.symbol)) return true;
+
+  // Maximal-Score der Gegenseite bestimmen
+  const oppositeMax = smcSignals
+    .filter(o => o.symbol === sig.symbol && o.side !== sig.side)
+    .reduce((max, o) => Math.max(max, o.score), 0);
+
+  // Höherer Score gewinnt — gilt für alle Score-Kombinationen (8 vs 8, 9 vs 8, 10 vs 9, etc.)
+  if (sig.score > oppositeMax) {
+    process.stderr.write(JSON.stringify({
+      info:          'smc_bidirectional_conflict_higher_score_wins',
+      symbol:        sig.symbol,
+      side:          sig.side,
+      score:         sig.score,
+      opposite_max:  oppositeMax,
+      note:          `Score ${sig.score} gewinnt Bidirectional-Conflict — Score ${oppositeMax} Gegenseite ignoriert`,
+    }) + '\n');
+    return true;
+  }
+  if (sig.score < oppositeMax) {
+    process.stderr.write(JSON.stringify({
+      warn:          'smc_bidirectional_conflict_suppressed',
+      symbol:        sig.symbol,
+      side:          sig.side,
+      score:         sig.score,
+      opposite_max:  oppositeMax,
+      note:          `Score ${sig.score} supprimiert — Score ${oppositeMax} Gegenseite gewinnt Bidirectional-Conflict`,
+    }) + '\n');
+    return false;
+  }
+
+  // Symmetrischer Konflikt (gleicher Score auf beiden Seiten) → beide supprimieren
+  process.stderr.write(JSON.stringify({
+    warn:          'smc_bidirectional_conflict_suppressed',
+    symbol:        sig.symbol,
+    side:          sig.side,
+    score:         sig.score,
+    opposite_max:  oppositeMax,
+    note:          'LONG+SHORT gleichwertig aktiv — Konsolidierung, supprimiert',
+  }) + '\n');
+  return false;
+});
+if (conflictSymbols.size > 0) {
+  process.stderr.write(JSON.stringify({
+    info:               'smc_conflict_filter_result',
+    suppressed_symbols: [...conflictSymbols],
+    before:             smcSignals.length,
+    after:              smcSignalsFiltered.length,
+  }) + '\n');
+}
+
 // 5b. Level Conflict Filter — Level-Signale mit gegensätzlichem SMC-Signal supprimieren.
 // Hintergrund: smc_detector (BOS-basiert) und level_entry (Daily-Bias-basiert) können für
 // dasselbe Symbol entgegengesetzte Richtungen signalisieren. Wenn SMC Score 8+ für LONG
 // aktiv ist, darf kein Level-SHORT-Trade geöffnet werden (und umgekehrt). smc_detector ist
 // strukturell präziser (BOS + IDM + EMA200), daher hat es Vorrang.
 const cleanLevelSignals = levelSignals.filter(sig => {
-  const conflict = smcSignals.find(smc => smc.symbol === sig.symbol && smc.side !== sig.side);
+  const conflict = smcSignalsFiltered.find(smc => smc.symbol === sig.symbol && smc.side !== sig.side);
   if (conflict) {
     process.stderr.write(JSON.stringify({
       warn:       'level_conflict_suppressed',
@@ -322,10 +408,10 @@ const macroAlignedLevelSignals = cleanLevelSignals.filter(sig => {
 }
 
 // 6. SMC Dispatch
-// FNG ≤ 40 (Fear oder schlechter) → LONG-Signale blockieren; SHORT-Signale passieren
-const FNG_LONG_MIN = 40;
-const smc8only = smcSignals.filter(s => s.score === 8);
-const smc9plus = smcSignals.filter(s => s.score >= 9).filter(sig => {
+// FNG ≤ 25 (Extreme Fear) → LONG-Signale blockieren; SHORT-Signale passieren
+const FNG_LONG_MIN = 25;
+const smc8only = smcSignalsFiltered.filter(s => s.score === 8);
+const smc9plus = smcSignalsFiltered.filter(s => s.score >= 9).filter(sig => {
   if (sig.side === 'long' && fngValue !== null && fngValue <= FNG_LONG_MIN) {
     process.stderr.write(JSON.stringify({
       warn:      'smc_long_suppressed_fng',
@@ -374,6 +460,22 @@ for (const signal of smc8only) {
       `IDM: $${signal.idm_level ?? '?'} | Preis: $${signal.current_price ?? '?'} · thesis_reviewer läuft...`
     );
 
+    // Classical 4H SMC signals (no strategy field) require price to be in OTE zone.
+    // If in_ote is null/false and OTE is defined, the entry zone hasn't been reached → monitoring only.
+    if (!signal.strategy && signal.ote_low != null && signal.in_ote !== true) {
+      process.stderr.write(JSON.stringify({
+        warn:          'smc_ote_not_reached',
+        symbol:        signal.symbol,
+        side:          signal.side,
+        score:         signal.score,
+        current_price: signal.current_price,
+        ote_low:       signal.ote_low,
+        ote_high:      signal.ote_high,
+        note:          'Score 9 classical SMC: price not yet in OTE entry zone — monitoring only',
+      }) + '\n');
+      continue;
+    }
+
     const reviewerSignal = { ...signal, entry_price: signal.current_price };
     const rv = spawnSync(process.execPath, [
       smcReviewerPath, '--signal', JSON.stringify(reviewerSignal),
@@ -418,6 +520,7 @@ for (const signal of smc8only) {
       '--score',    String(signal.score),
       '--reason',   signal.reason,
       '--category', 'crypto',
+      '--bypass-direction-flip-ceiling8',
     ], { timeout: 60_000, maxBuffer: 2 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
 
     if (ao.error || ao.status !== 0) {
@@ -447,8 +550,8 @@ for (const signal of smc8only) {
 // 8. Thesis Expiry — bestehende SMC-Positionen prüfen (fail-soft)
 softStep('thesis_expiry_check.mjs', 'thesis_expiry');
 
-// 9. OB-Scalp Detector — 1m pin bar in 4H IDM sweep zone (fail-soft, only when GREEN)
-if (smcGreen) {
+// 9. OB-Scalp Detector — 1m pin bar in 4H IDM sweep zone (fail-soft, only when GREEN + LONG allowed)
+if (smcGreen && directionFilter !== 'SHORT_ONLY') {
   const scalp_raw = softPyStep('smc_scalp_detector.py', 'scalp_detector');
   if (scalp_raw) {
     const scalp_lines   = scalp_raw.trim().split('\n').filter(Boolean);
@@ -513,19 +616,26 @@ if (smcGreen) {
 // 10. Heatmap Trader — DISABLED (scalp_only_mode)
 // softStep('heatmap_trader.mjs', 'heatmap_trader');
 
+// 10b. Trigger Check — armed price-triggered orders
+softStep('trigger_check.mjs', 'trigger_check');
+
 // Discord: Scan-Summary
+const regimeLine = smcGreen
+  ? `GREEN${directionFilter !== 'BOTH' ? ` (${directionFilter})` : ''}`
+  : 'RED';
 await discordNotify(
-  `📡 **SMC Scan** — Regime ${smcGreen ? 'GREEN' : 'RED'} · ${smcSignals.length} Signal(e)\n` +
-  (smcSignals.length > 0
-    ? smcSignals.map(s => `  ${s.side === 'long' ? '🟢' : '🔴'} **${s.symbol}** Score ${s.score} — ${s.reason}`).join('\n')
+  `📡 **SMC Scan** — Regime ${regimeLine} · ${smcSignalsFiltered.length} Signal(e)\n` +
+  (smcSignalsFiltered.length > 0
+    ? smcSignalsFiltered.map(s => `  ${s.side === 'long' ? '🟢' : '🔴'} **${s.symbol}** Score ${s.score} — ${s.reason}`).join('\n')
     : '  Keine Signale.')
 );
 
 // Stdout: JSON summary (wird von paper_runbook.mjs ausgewertet)
 process.stdout.write(JSON.stringify({
-  run_at:      new Date().toISOString(),
-  smc_regime:  smcGreen ? 'GREEN' : 'RED',
-  smc_signals: smcSignals.length,
-  symbols:     smcSignals.map(s => `${s.symbol}(${s.score}/${s.side})`),
-  duration_ms: Date.now() - startTime,
+  run_at:           new Date().toISOString(),
+  smc_regime:       smcGreen ? 'GREEN' : 'RED',
+  direction_filter: directionFilter,
+  smc_signals:      smcSignalsFiltered.length,
+  symbols:          smcSignalsFiltered.map(s => `${s.symbol}(${s.score}/${s.side})`),
+  duration_ms:      Date.now() - startTime,
 }) + '\n');

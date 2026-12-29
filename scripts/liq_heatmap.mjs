@@ -161,8 +161,8 @@ function analyzeDepth(symbol, data) {
     buy_walls:              buyWalls.slice(0, 5),    // Top 5 buy walls below price
     nearest_sell_wall:      sellWalls.sort((a,b) => a.pct_away - b.pct_away)[0] ?? null,
     nearest_buy_wall:       buyWalls.sort((a,b) => b.pct_away - a.pct_away)[0] ?? null,
-    biggest_sell_wall:      [...sellWalls].sort((a,b) => b.notional_usd - a.notional_usd)[0] ?? null,
-    biggest_buy_wall:       [...buyWalls].sort((a,b) => b.notional_usd - a.notional_usd)[0] ?? null,
+    biggest_sell_wall:      [...sellWalls].filter(w => w.pct_away <= 20).sort((a,b) => b.notional_usd - a.notional_usd)[0] ?? null,
+    biggest_buy_wall:       [...buyWalls].filter(w => w.pct_away >= -20).sort((a,b) => b.notional_usd - a.notional_usd)[0] ?? null,
     near_zone_pct:          NEAR_ZONE_PCT,
     near_sell_notional_usd: Math.round(nearSellNotional),
     near_buy_notional_usd:  Math.round(nearBuyNotional),

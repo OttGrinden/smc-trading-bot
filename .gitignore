@@ -20,6 +20,7 @@ plugins/
 skills/
 backups/
 cache/
+settings.json
 settings.local.json
 scheduled_tasks.lock
 .last-cleanup

@@ -55,6 +55,12 @@ if (!symbol || score == null || slPct == null || tpPct == null || !reason) {
   process.exit(1);
 }
 
+const MIN_SL_PCT = 1.0; // prevent near-zero SL bugs (e.g. 0.17% caused -14 EUR loss)
+if (slPct < MIN_SL_PCT) {
+  process.stderr.write(`error: --sl-pct ${slPct} is below minimum ${MIN_SL_PCT}% — scalp SL must be ≥ ${MIN_SL_PCT}%\n`);
+  process.exit(1);
+}
+
 // ─── Price lookup ─────────────────────────────────────────────────────────────
 
 function lookupCryptoPrice(sym) {
