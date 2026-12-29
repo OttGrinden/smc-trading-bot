@@ -8,10 +8,10 @@
  *   3. liq_heatmap.mjs        → Liq Walls für Crypto (fail-soft)
  *   3b. level_entry.py        → 882/LSOB Limit-Order Pfad (collect only — dispatch nach Step 5)
  *   4. regime_filter.py       → GREEN/RED Gate
- *   5. smc_detector.py        → SMC-Signale (nur wenn GREEN)
+ *   5. smc_detector.py        → SMC-Signale (nur wenn GREEN) [SCALP_ONLY: nur Monitoring, kein auto_open]
  *   5b. level_conflict_filter → Level-Signale mit gegensätzlichem SMC-Signal supprimieren
- *   5c. level_dispatch        → Bereinigte Level-Signale dispatchen
- *   6. SMC Dispatch           → Score 8: Monitoring; Score 9+: thesis_reviewer → auto_open
+ *   5c. level_dispatch        → Bereinigte Level-Signale [SCALP_ONLY: nur Monitoring, kein auto_open]
+ *   6. SMC Dispatch           → Score 8: Monitoring; Score 9+: Monitoring [SCALP_ONLY_MODE aktiv]
  *   7. [DISABLED]             → macro_trader deaktiviert
  *   8. thesis_expiry_check.mjs → Positionen expiry (fail-soft)
  *   9. smc_scalp_detector.py  → OB-Scalp: 1m pin bar in 4H IDM sweep zone (fail-soft, GREEN only)
@@ -27,6 +27,10 @@ import { discordNotify } from './discord_notify.mjs';
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const TIMEOUT_MS  = 180_000;
 const startTime   = Date.now();
+
+// Scalp-Only-Mode: smc_detector und level_entry liefern nur Monitoring-Signale,
+// keine auto_open für Swing-Trades. Nur smc_scalp_detector.py → scalp_open.mjs ist aktiv.
+const SCALP_ONLY_MODE = true;
 
 function step(scriptName, label) {
   const scriptPath = join(SCRIPTS_DIR, scriptName);
@@ -351,8 +355,15 @@ const macroAlignedLevelSignals = cleanLevelSignals.filter(sig => {
     );
   }
 
-  // Score 9 → thesis_reviewer → auto_open
+  // Score 9 → thesis_reviewer → auto_open (gesperrt in SCALP_ONLY_MODE)
   for (const sig of level9) {
+    if (SCALP_ONLY_MODE) {
+      process.stderr.write(JSON.stringify({
+        info: 'level_scalp_only_skip', symbol: sig.symbol, score: sig.score,
+        note: 'SCALP_ONLY_MODE — kein level_entry auto_open',
+      }) + '\n');
+      continue;
+    }
     const reviewerSignal = {
       ...sig,
       entry_price: sig.fib_882,
@@ -441,12 +452,22 @@ for (const signal of smc8only) {
   );
 }
 
-// Score 9+ → thesis_reviewer → auto_open
+// Score 9+ → thesis_reviewer → auto_open (gesperrt in SCALP_ONLY_MODE)
 {
   const smcAutoOpenPath = join(SCRIPTS_DIR, 'execution', 'auto_open.mjs');
   const smcReviewerPath = join(SCRIPTS_DIR, 'thesis_reviewer.mjs');
 
   for (const signal of smc9plus) {
+    if (SCALP_ONLY_MODE) {
+      process.stderr.write(JSON.stringify({
+        info:   'smc_scalp_only_skip',
+        symbol: signal.symbol,
+        score:  signal.score,
+        side:   signal.side,
+        note:   'SCALP_ONLY_MODE — kein smc_detector auto_open (nur Monitoring)',
+      }) + '\n');
+      continue;
+    }
     process.stderr.write(JSON.stringify({
       info:   'smc_thesis_review_start',
       symbol: signal.symbol,
