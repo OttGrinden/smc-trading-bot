@@ -110,10 +110,64 @@ const auditPath = auditCandidates.find(p => fs.existsSync(p)) ?? auditCandidates
 const audit = readJsonl(auditPath);
 const blockedToday = audit.filter(e => e?.warn === 'smc_auto_open_blocked').length;
 
+// --- Pipeline Config Validation ---
+const configWarnings = [];
+
+// Read SCALP_ONLY_MODE from smc_scan.mjs
+const smcScanPath = path.join(cwd, 'scripts', 'smc_scan.mjs');
+let scalp_only_mode = null;
+try {
+  const smcSrc = fs.readFileSync(smcScanPath, 'utf8');
+  const m = smcSrc.match(/const\s+SCALP_ONLY_MODE\s*=\s*(true|false)/);
+  scalp_only_mode = m ? m[1] === 'true' : null;
+  if (scalp_only_mode === null) configWarnings.push('SCALP_ONLY_MODE nicht gefunden in smc_scan.mjs');
+  if (scalp_only_mode === false) configWarnings.push('SCALP_ONLY_MODE=false — Swing-Trades via auto_open AKTIV');
+} catch { configWarnings.push('smc_scan.mjs nicht lesbar'); }
+
+// Read MIN_SL_PCT from scalp_open.mjs
+const scalp_open_path = path.join(cwd, 'scripts', 'execution', 'scalp_open.mjs');
+let min_sl_pct = null;
+try {
+  const src = fs.readFileSync(scalp_open_path, 'utf8');
+  const m = src.match(/const\s+MIN_SL_PCT\s*=\s*([\d.]+)/);
+  min_sl_pct = m ? parseFloat(m[1]) : null;
+  if (min_sl_pct === null) configWarnings.push('MIN_SL_PCT nicht gefunden in scalp_open.mjs');
+  if (min_sl_pct !== null && min_sl_pct >= 0.5)
+    configWarnings.push(`MIN_SL_PCT=${min_sl_pct}% — blockiert alle Scalp-Signale (Detector max ~0.45%)`);
+} catch { configWarnings.push('scalp_open.mjs nicht lesbar'); }
+
+// Read SCALP_LEVERAGE from scalp_open.mjs
+let scalp_leverage = null;
+try {
+  const src = fs.readFileSync(scalp_open_path, 'utf8');
+  const m = src.match(/const\s+SCALP_LEVERAGE\s*=\s*([\d.]+)/);
+  scalp_leverage = m ? parseFloat(m[1]) : null;
+} catch {}
+
+// Read SCALP_TP_PCT from smc_scalp_detector.py
+const scalp_det_path = path.join(cwd, 'scripts', 'smc_scalp_detector.py');
+let scalp_tp = null;
+try {
+  const src = fs.readFileSync(scalp_det_path, 'utf8');
+  const m = src.match(/'BTC':\s*([\d.]+)/);
+  scalp_tp = m ? parseFloat(m[1]) : null;
+} catch {}
+
 // --- Output ---
 console.log(`\n=== Paper Runbook Health Check ===`);
 console.log(`STATUS   : ${status}`);
 if (warnings.length > 0) warnings.forEach(w => console.log(`  ! ${w}`));
+
+console.log(`\nPipeline-Modus:`);
+console.log(`  SCALP_ONLY_MODE : ${scalp_only_mode === null ? 'unbekannt' : scalp_only_mode ? 'AN  (nur scalp_open.mjs)' : 'AUS (Swing-auto_open aktiv!)'}`);
+console.log(`  MIN_SL_PCT      : ${min_sl_pct !== null ? min_sl_pct + '%' : 'unbekannt'}`);
+console.log(`  SCALP_LEVERAGE  : ${scalp_leverage !== null ? scalp_leverage + 'x' : 'unbekannt'}`);
+console.log(`  SCALP_TP        : ${scalp_tp !== null ? scalp_tp + '%' : 'unbekannt'}`);
+if (configWarnings.length > 0) {
+  console.log(`\nCONFIG WARNUNG:`);
+  configWarnings.forEach(w => console.log(`  !! ${w}`));
+  if (status !== 'RED') status = 'YELLOW';
+}
 
 console.log(`\nCache ages:`);
 for (const [sym, h] of Object.entries(ohlcvAges)) {
