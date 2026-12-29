@@ -31,6 +31,26 @@ _CACHE_DIR = _HERE.parent / 'trading' / 'cache'
 _DEDUP_PATH = _CACHE_DIR / 'scalp_pin_dedup.json'
 _DEDUP_TTL  = 1800  # 30 min — same pin_ts won't re-fire within this window
 
+# Filter thresholds
+MIN_BUY_SELL_RATIO = 0.80  # skip LONG if sell pressure dominates (ratio < 0.80)
+MIN_FUNDING_RATE   = -0.0005  # skip LONG if funding < -0.05%/8h (heavy short dominance)
+
+
+def _load_heatmap(sym: str) -> dict:
+    try:
+        hm = json.loads((_CACHE_DIR / 'liq_heatmap.json').read_text())
+        return hm.get(sym.upper(), {})
+    except Exception:
+        return {}
+
+
+def _load_positioning(sym: str) -> dict:
+    try:
+        pos = json.loads((_CACHE_DIR / 'positioning_data.json').read_text())
+        return pos.get(sym.upper(), {})
+    except Exception:
+        return {}
+
 def _load_dedup() -> dict:
     try:
         return json.loads(_DEDUP_PATH.read_text())
@@ -124,6 +144,40 @@ for sym in SYMBOLS:
         sweep_level = sig['sweep_level']
         ob_top = round(sweep_level * OB_TOP_MULT, 6)
 
+        # ── Heatmap-Filter ──────────────────────────────────────────────────────
+        hm  = _load_heatmap(sym)
+        pos = _load_positioning(sym)
+
+        bs_ratio     = hm.get('buy_sell_ratio')
+        hm_bias      = hm.get('bias', 'unknown')
+        squeeze      = hm.get('squeeze_potential', '')
+        near_buy_usd = hm.get('near_buy_notional_usd', 0)
+        funding_rate = pos.get('funding_rate')
+
+        if bs_ratio is not None and bs_ratio < MIN_BUY_SELL_RATIO:
+            print(json.dumps({
+                'info': 'scalp_skip_heatmap', 'symbol': sym,
+                'bs_ratio': round(bs_ratio, 3), 'threshold': MIN_BUY_SELL_RATIO,
+                'reason': 'sell pressure dominates — LONG scalp skipped',
+            }), file=sys.stderr)
+            continue
+
+        if hm_bias == 'bearish':
+            print(json.dumps({
+                'info': 'scalp_skip_heatmap_bias', 'symbol': sym, 'bias': hm_bias,
+                'reason': 'heatmap bias bearish — LONG scalp skipped',
+            }), file=sys.stderr)
+            continue
+
+        if funding_rate is not None and funding_rate < MIN_FUNDING_RATE:
+            print(json.dumps({
+                'info': 'scalp_skip_funding', 'symbol': sym,
+                'funding_rate': funding_rate, 'threshold': MIN_FUNDING_RATE,
+                'reason': 'negative funding dominates — heavy short pressure',
+            }), file=sys.stderr)
+            continue
+
+        # ── 1m Pin Bar ──────────────────────────────────────────────────────────
         bars_1m = fetch_1m_bars(sym)
         if len(bars_1m) < MAX_PIN_AGE + 2:
             continue
@@ -169,9 +223,15 @@ for sym in SYMBOLS:
             'current_price': round(current_price, 6),
             'pin_bar_ts':    pin_ts,
             'pin_bar_close': round(pin['close'], 6),
+            'bs_ratio':      round(bs_ratio, 3) if bs_ratio is not None else None,
+            'hm_bias':       hm_bias,
+            'squeeze':       squeeze,
+            'near_buy_usd':  near_buy_usd,
+            'funding_rate':  round(funding_rate, 6) if funding_rate is not None else None,
             'reason':        (
                 f'ob_scalp sweep{sweep_level:.4f} '
-                f'pin{pin["close"]:.4f} tp{tp_pct}pct'
+                f'pin{pin["close"]:.4f} tp{tp_pct}pct '
+                f'bs{round(bs_ratio,2) if bs_ratio else "?"}'
             ),
         }
         _dedup[sym] = {'pin_ts': pin_ts, 'emitted_at': time.time()}
