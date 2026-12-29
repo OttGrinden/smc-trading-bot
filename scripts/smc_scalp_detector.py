@@ -74,10 +74,11 @@ PIN_RATIO = 0.5         # lower wick >= 0.5 x body
 MAX_PIN_AGE = 10        # check last 10 completed 1m bars (~10 min window)
 OB_TOP_MULT = 1.012     # OB zone top = sweep_level x 1.012
 
-# Mixed-Optimal-5 config (backtest validated 2023-2026)
+# Mixed-Optimal-5 config (backtest 4yr 2023-2026, N=2061 trades)
+# BTC=0.15 (WR 67.5%, BE 68.6% — TP0.20 too tight at 59%); TAO=0.15 (no data)
 SCALP_TP_PCT: dict[str, float] = {
-    'BTC': 0.15, 'BNB': 0.15,
-    'ETH': 0.15, 'SOL': 0.15, 'XRP': 0.15, 'TAO': 0.15,
+    'BTC': 0.15, 'BNB': 0.20,
+    'ETH': 0.20, 'SOL': 0.20, 'XRP': 0.20, 'TAO': 0.15,
 }
 
 

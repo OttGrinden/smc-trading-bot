@@ -239,7 +239,7 @@ print(f'  {"-"*28}  {"-"*5}  {"-"*6}  {"-"*9}  {"-"*9}  {"-"*8}')
 for cfg_label, _, _, _ in CONFIGS:
     r  = all_results[cfg_label]
     st = r['total']
-    yr_wrs = [r['by_year'][yr]['wr'] for yr in YEARS if r['by_year'][yr]['n'] > 0]
+    yr_wrs = [r['by_year'][yr]['wr'] for yr in YEARS if r['by_year'].get(yr, {}).get('n', 0) > 0]
     stable = 'JA' if all(w >= 65 for w in yr_wrs) else 'NEIN'
     n_yr   = st['n'] / YEARS_4
     eur_yr = round(n_yr * 200 * st['avg'] / 100, 2)
