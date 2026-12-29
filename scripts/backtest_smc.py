@@ -155,6 +155,7 @@ def run_sweep_backtest(
     symbol: str, candles_daily: list, candles_4h: list,
     pin_bar_threshold: float, tp_rr: float, max_bars: int,
     require_confluence: bool = False,
+    score_min: int = 0, max_sl_dist: float = 999.0,
 ) -> list:
     """
     Sliding-window sweep_reversal_4h backtest.
@@ -190,6 +191,8 @@ def run_sweep_backtest(
         sig = detect_sweep_reversal_4h(h4_slice, piv_lows, ema200, symbol)
         if sig is None or sig['score'] < 7:
             continue
+        if score_min > 0 and sig['score'] < score_min:
+            continue
 
         # Confluence filter: bar j+1 must close bullish → enter at open of j+2 (no lookahead).
         # In live system: scan sees sweep at bar j, waits 4H for j+1 to close, enters j+2 open.
@@ -208,7 +211,8 @@ def run_sweep_backtest(
 
         entry_price = candles_4h[entry_bar]['open']
         sl_dist     = entry_price - sig['sl_level']
-        if sl_dist <= 0:
+        sl_dist_pct = sl_dist / entry_price * 100
+        if sl_dist <= 0 or sl_dist_pct > max_sl_dist:
             continue
         tp = entry_price + sl_dist * tp_rr
 
@@ -253,6 +257,7 @@ def run_sweep_backtest_short(
     symbol: str, candles_daily: list, candles_4h: list,
     pin_bar_threshold: float, tp_rr: float, max_bars: int,
     require_confluence: bool = False,
+    score_min: int = 0, max_sl_dist: float = 999.0,
 ) -> list:
     """
     Sliding-window backtest for sweep_reversal_4h_short (bearish mirror).
@@ -286,6 +291,8 @@ def run_sweep_backtest_short(
         sig = detect_sweep_reversal_4h_short(h4_slice, piv_highs, ema200, symbol)
         if sig is None or sig['score'] < 7:
             continue
+        if score_min > 0 and sig['score'] < score_min:
+            continue
 
         # Confluence: next 4H bar must close BEARISH → enter at j+2
         if require_confluence:
@@ -304,7 +311,8 @@ def run_sweep_backtest_short(
         entry_price = candles_4h[entry_bar]['open']
         sl_level    = sig['sl_level']       # 0.2% above sweep wick high
         sl_dist     = sl_level - entry_price
-        if sl_dist <= 0:
+        sl_dist_pct = sl_dist / entry_price * 100
+        if sl_dist <= 0 or sl_dist_pct > max_sl_dist:
             continue
         tp = entry_price - sl_dist * tp_rr  # target below entry
 
@@ -327,13 +335,13 @@ def run_sweep_backtest_short(
     return trades
 
 
-def run_param_sweep_short(symbols: list) -> None:
+def run_param_sweep_short(symbols: list, bars_daily: int = DAILY_LIMIT, bars_4h: int = H4_LIMIT) -> None:
     """Grid search for SHORT sweep detector parameters."""
     print('\nFetching data for all symbols…')
     data = {}
     for sym in symbols:
-        d = fetch_binance(sym, '1d', DAILY_LIMIT)
-        h = fetch_binance(sym, '4h', H4_LIMIT)
+        d = fetch_binance_paginated(sym, '1d', bars_daily)
+        h = fetch_binance_paginated(sym, '4h', bars_4h)
         if len(d) >= WARMUP_DAILY + 10 and len(h) >= WARMUP_H4 + 10:
             data[sym] = (d, h)
             print(f'  {sym}: {len(d)}d / {len(h)}h bars')
@@ -1019,12 +1027,12 @@ def print_summary(trades: list, label: str, bar_hours: float = 4.0) -> None:
 
 # ── Parameter sweep ───────────────────────────────────────────────────────────
 
-def run_param_sweep(symbols: list) -> None:
+def run_param_sweep(symbols: list, bars_daily: int = DAILY_LIMIT, bars_4h: int = H4_LIMIT) -> None:
     print('\nFetching data for all symbols…')
     data = {}
     for sym in symbols:
-        d = fetch_binance(sym, '1d', DAILY_LIMIT)
-        h = fetch_binance(sym, '4h', H4_LIMIT)
+        d = fetch_binance_paginated(sym, '1d', bars_daily)
+        h = fetch_binance_paginated(sym, '4h', bars_4h)
         if len(d) >= WARMUP_DAILY + 10 and len(h) >= WARMUP_H4 + 10:
             data[sym] = (d, h)
             print(f'  {sym}: {len(d)}d / {len(h)}h bars')
@@ -1156,9 +1164,9 @@ def main() -> None:
 
     if args.param_sweep:
         if args.mode == '4h-short':
-            run_param_sweep_short(symbols)
+            run_param_sweep_short(symbols, bars_daily=bars_daily, bars_4h=bars_4h)
         else:
-            run_param_sweep(symbols)
+            run_param_sweep(symbols, bars_daily=bars_daily, bars_4h=bars_4h)
         return
 
     needs_1h  = args.mode in ('1h', 'combined', 'idm-stack')
@@ -1207,14 +1215,18 @@ def main() -> None:
 
         if args.mode == '4h':
             trades = run_sweep_backtest(sym, daily, h4, pin, args.tp_rr,
-                                       args.max_bars, args.confluence)
+                                       args.max_bars, args.confluence,
+                                       args.score_min, args.max_sl_dist)
             conf_label = ' +confluence' if args.confluence else ''
-            label = f'{sym}  sweep_reversal_4h  pin={pin:.2f}  R/R={args.tp_rr}:1  hold={args.max_bars}b{conf_label}'
+            flt_label  = _fstr(args)
+            label = f'{sym}  sweep_reversal_4h  pin={pin:.2f}  R/R={args.tp_rr}:1  hold={args.max_bars}b{conf_label}{flt_label}'
         elif args.mode == '4h-short':
             trades = run_sweep_backtest_short(sym, daily, h4, pin, args.tp_rr,
-                                             args.max_bars, args.confluence)
+                                             args.max_bars, args.confluence,
+                                             args.score_min, args.max_sl_dist)
             conf_label = ' +confluence' if args.confluence else ''
-            label = f'{sym}  sweep_reversal_4h_short  pin={pin:.2f}  R/R={args.tp_rr}:1  hold={args.max_bars}b{conf_label}'
+            flt_label  = _fstr(args)
+            label = f'{sym}  sweep_reversal_4h_short  pin={pin:.2f}  R/R={args.tp_rr}:1  hold={args.max_bars}b{conf_label}{flt_label}'
         elif args.mode == '1h':
             trades = run_1h_backtest(sym, daily, h4, h1, pin, args.tp_rr, args.max_bars)
             label  = f'{sym}  sweep_reversal_1h  pin={pin:.2f}  R/R={args.tp_rr}:1  hold={args.max_bars}b'

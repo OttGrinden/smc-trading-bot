@@ -144,13 +144,22 @@ try {
   scalp_leverage = m ? parseFloat(m[1]) : null;
 } catch {}
 
-// Read SCALP_TP_PCT from smc_scalp_detector.py
+// Read SCALP_TP_PCT from smc_scalp_detector.py (mixed config)
 const scalp_det_path = path.join(cwd, 'scripts', 'smc_scalp_detector.py');
 let scalp_tp = null;
+let scalp_tp_display = null;
 try {
   const src = fs.readFileSync(scalp_det_path, 'utf8');
-  const m = src.match(/'BTC':\s*([\d.]+)/);
-  scalp_tp = m ? parseFloat(m[1]) : null;
+  const mBtc = src.match(/'BTC':\s*([\d.]+)/);
+  const mEth = src.match(/'ETH':\s*([\d.]+)/);
+  const btcTp = mBtc ? parseFloat(mBtc[1]) : null;
+  const ethTp = mEth ? parseFloat(mEth[1]) : null;
+  scalp_tp = btcTp;
+  if (btcTp !== null && ethTp !== null && btcTp !== ethTp) {
+    scalp_tp_display = `BTC=${btcTp}% / ETH/SOL/BNB/XRP=${ethTp}%`;
+  } else if (btcTp !== null) {
+    scalp_tp_display = `${btcTp}%`;
+  }
 } catch {}
 
 // --- Output ---
@@ -162,7 +171,7 @@ console.log(`\nPipeline-Modus:`);
 console.log(`  SCALP_ONLY_MODE : ${scalp_only_mode === null ? 'unbekannt' : scalp_only_mode ? 'AN  (nur scalp_open.mjs)' : 'AUS (Swing-auto_open aktiv!)'}`);
 console.log(`  MIN_SL_PCT      : ${min_sl_pct !== null ? min_sl_pct + '%' : 'unbekannt'}`);
 console.log(`  SCALP_LEVERAGE  : ${scalp_leverage !== null ? scalp_leverage + 'x' : 'unbekannt'}`);
-console.log(`  SCALP_TP        : ${scalp_tp !== null ? scalp_tp + '%' : 'unbekannt'}`);
+console.log(`  SCALP_TP        : ${scalp_tp_display ?? 'unbekannt'}`);
 if (configWarnings.length > 0) {
   console.log(`\nCONFIG WARNUNG:`);
   configWarnings.forEach(w => console.log(`  !! ${w}`));

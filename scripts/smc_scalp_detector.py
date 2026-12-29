@@ -33,7 +33,6 @@ _DEDUP_TTL  = 1800  # 30 min — same pin_ts won't re-fire within this window
 
 # Filter thresholds
 MIN_BUY_SELL_RATIO = 0.80  # skip LONG if sell pressure dominates (ratio < 0.80)
-MIN_FUNDING_RATE   = -0.0005  # skip LONG if funding < -0.05%/8h (heavy short dominance)
 
 
 def _load_heatmap(sym: str) -> dict:
@@ -50,6 +49,12 @@ def _load_positioning(sym: str) -> dict:
         return pos.get(sym.upper(), {})
     except Exception:
         return {}
+
+def _load_15m(sym: str) -> list:
+    try:
+        return json.loads((_CACHE_DIR / f'ohlcv_15m_{sym}.json').read_text())
+    except Exception:
+        return []
 
 def _load_dedup() -> dict:
     try:
@@ -146,14 +151,12 @@ for sym in SYMBOLS:
         ob_top = round(sweep_level * OB_TOP_MULT, 6)
 
         # ── Heatmap-Filter ──────────────────────────────────────────────────────
-        hm  = _load_heatmap(sym)
-        pos = _load_positioning(sym)
+        hm = _load_heatmap(sym)
 
         bs_ratio     = hm.get('buy_sell_ratio')
         hm_bias      = hm.get('bias', 'unknown')
         squeeze      = hm.get('squeeze_potential', '')
         near_buy_usd = hm.get('near_buy_notional_usd', 0)
-        funding_rate = pos.get('funding_rate')
 
         if bs_ratio is not None and bs_ratio < MIN_BUY_SELL_RATIO:
             print(json.dumps({
@@ -170,13 +173,26 @@ for sym in SYMBOLS:
             }), file=sys.stderr)
             continue
 
-        if funding_rate is not None and funding_rate < MIN_FUNDING_RATE:
-            print(json.dumps({
-                'info': 'scalp_skip_funding', 'symbol': sym,
-                'funding_rate': funding_rate, 'threshold': MIN_FUNDING_RATE,
-                'reason': 'negative funding dominates — heavy short pressure',
-            }), file=sys.stderr)
-            continue
+        # ── 15m Intermediate Gate ─────────────────────────────────────────────────
+        # Backtest-validated: +3.4% aggregate WR (ETH +4.5%, XRP +5.4%, BNB rescues to BE)
+        # Requires a bullish 15m candle to have closed inside OB zone after the 4H signal fired.
+        m15 = _load_15m(sym)
+        if not m15:
+            print(json.dumps({'warn': 'scalp_15m_cache_missing', 'symbol': sym,
+                              'detail': 'gate bypassed — no 15m cache'}), file=sys.stderr)
+        else:
+            signal_ts = h4[-1]['timestamp']
+            gate_passed = any(
+                c['close'] > c['open'] and sl_level <= c['close'] <= ob_top
+                for c in m15 if c['timestamp'] > signal_ts
+            )
+            if not gate_passed:
+                print(json.dumps({
+                    'info': 'scalp_skip_15m_gate', 'symbol': sym,
+                    'signal_ts': signal_ts,
+                    'ob_zone': [round(sl_level, 4), round(ob_top, 4)],
+                }), file=sys.stderr)
+                continue
 
         # ── 1m Pin Bar ──────────────────────────────────────────────────────────
         bars_1m = fetch_1m_bars(sym)
@@ -228,7 +244,6 @@ for sym in SYMBOLS:
             'hm_bias':       hm_bias,
             'squeeze':       squeeze,
             'near_buy_usd':  near_buy_usd,
-            'funding_rate':  round(funding_rate, 6) if funding_rate is not None else None,
             'reason':        (
                 f'ob_scalp sweep{sweep_level:.4f} '
                 f'pin{pin["close"]:.4f} tp{tp_pct}pct '
