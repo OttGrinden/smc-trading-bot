@@ -79,6 +79,7 @@ A trade opens when ALL conditions are met:
 
 | Variable | Required | Description |
 |----------|----------|-------------|
+| `ANTHROPIC_API_KEY` | **Yes (for auto-open)** | Claude Haiku AI thesis reviewer — Score ≥ 9 trades blocked without it |
 | `BITUNIX_API_KEY` | For live trading | Bitunix Futures API key |
 | `BITUNIX_SECRET_KEY` | For live trading | Bitunix Futures secret key |
 | `BROKER_EXEC` | No | Set to `bitunix_futures` to enable live orders |

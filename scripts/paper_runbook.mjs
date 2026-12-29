@@ -8,6 +8,18 @@ const cwd = process.cwd();
 const args = process.argv.slice(2);
 const RUN_SCAN = args.includes('--run-scan');
 
+// Ensure required runtime directories exist on first run
+for (const dir of [
+  path.join(cwd, 'trading', 'cache'),
+  path.join(cwd, 'trading', 'logs'),
+  path.join(cwd, 'trading', 'execution', 'portfolio'),
+  path.join(cwd, 'trading', 'execution', 'orders'),
+  path.join(cwd, 'trading', 'execution', 'audit'),
+  path.join(cwd, 'trading', 'execution', 'decisions'),
+]) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
 function ageHours(filePath) {
   try {
     const mtime = fs.statSync(filePath).mtimeMs;
