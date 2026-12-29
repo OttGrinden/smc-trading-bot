@@ -2,8 +2,8 @@
 /**
  * scalp_open.mjs — Open OB-Scalp positions (strategy: "ob_scalp").
  *
- * Separate from auto_open.mjs: dedicated 2-slot limit, no thesis_reviewer,
- * tiny TPs (0.15–0.20%), 2h max-hold thesis window, 3% NAV per trade.
+ * Separate from auto_open.mjs: no position cap (cash-floor enforces limit),
+ * no thesis_reviewer, tiny TPs (0.15–0.20%), 2h max-hold, 5% NAV margin per trade.
  *
  * Usage:
  *   node scalp_open.mjs --symbol BTC --score 9 --sl-pct 0.22 --tp-pct 0.15
@@ -23,8 +23,7 @@ import { auditLog }    from './audit_log.mjs';
 const __dirname  = path.dirname(fileURLToPath(import.meta.url));
 const CACHE_DIR  = path.join(__dirname, '../../trading/cache');
 
-const MAX_SCALP_POSITIONS  = 2;
-const SCALP_NOTIONAL_PCT   = 0.03;   // 3% NAV margin per trade
+const SCALP_NOTIONAL_PCT   = 0.05;   // 5% NAV margin per trade
 const SCALP_LEVERAGE       = 30;     // Backtest-validiert: 0% Ruin-Risiko, avg 11.932 EUR/2yr auf 5000 EUR
 const SCALP_MAX_HOLD_HOURS = 2;
 
@@ -101,15 +100,7 @@ const notionalEur        = +(marginEur * SCALP_LEVERAGE).toFixed(2);      // lev
 
 const policyErrors = [];
 
-// Gate 1: Max scalp positions (2 — independent of swing 5-slot limit)
-const openScalps = state.open_positions.filter(p => p.strategy === 'ob_scalp');
-if (openScalps.length >= MAX_SCALP_POSITIONS) {
-  policyErrors.push(
-    `max_scalp_positions: ${openScalps.length}/${MAX_SCALP_POSITIONS} scalp positions open`
-  );
-}
-
-// Gate 2: Cash floor (20% NAV) — only margin is deducted from cash
+// Gate 1: Cash floor (20% NAV) — only margin is deducted from cash
 const cashAfter = state.cash - marginEur;
 if (cashAfter < nav * 0.20) {
   policyErrors.push(

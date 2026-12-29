@@ -62,8 +62,8 @@ function getStructuralTp(sym, side, entryPriceUsd, slPct) {
 // ≤2% → 20x | ≤3% → 15x | ≤4% → 12x | ≤5% → 10x | ≤7% → 7x | ≤10% → 5x | >10% → 3x
 // notional_pct = margin (% of NAV); actual market exposure = margin × leverage
 const SCORE_PARAMS = {
-  10: { sl_pct: 2.0, leverage: 20, notional_pct: 0.05, take_profit_pct: 20, early_tp_pct: 8, breakeven_trigger_pct: 8, trailing_stop_distance_pct: 5 },
-  9:  { sl_pct: 1.5, leverage: 20, notional_pct: 0.05, take_profit_pct: 8,  early_tp_pct: 3, breakeven_trigger_pct: 3, trailing_stop_distance_pct: 2 },
+  10: { sl_pct: 2.0, leverage: 20, notional_pct: 0.15, take_profit_pct: 20, early_tp_pct: 8, breakeven_trigger_pct: 8, trailing_stop_distance_pct: 5 },
+  9:  { sl_pct: 1.5, leverage: 20, notional_pct: 0.10, take_profit_pct: 8,  early_tp_pct: 3, breakeven_trigger_pct: 3, trailing_stop_distance_pct: 2 },
   8:  { sl_pct: 3.3, leverage: 12, notional_pct: 0.05, take_profit_pct: 18, early_tp_pct: 7, breakeven_trigger_pct: 8, trailing_stop_distance_pct: 5 },
   7:  { sl_pct: 5.0, leverage:  7, notional_pct: 0.03, take_profit_pct: null, early_tp_pct: null, breakeven_trigger_pct: null },
   6:  { sl_pct: 5.0, leverage:  7, notional_pct: 0.03, take_profit_pct: null, early_tp_pct: null, breakeven_trigger_pct: null },
@@ -264,14 +264,7 @@ const slNotBefore = category === 'stock'
 
 const policyErrors = [];
 
-// Gate 1: Max positions (swing only — ob_scalp positions use a separate 2-slot limit)
-const MAX_POSITIONS = 5;
-const swingPositions = state.open_positions.filter(p => p.strategy !== 'ob_scalp');
-if (swingPositions.length >= MAX_POSITIONS) {
-  policyErrors.push(`max_positions_reached: ${swingPositions.length}/${MAX_POSITIONS} open — close a position first`);
-}
-
-// Gate 2: Cash floor (20% NAV) — deducts margin only (leveraged notional stays as market exposure)
+// Gate 1: Cash floor (20% NAV) — deducts margin only (leveraged notional stays as market exposure)
 const CASH_FLOOR_PCT = 0.20;
 const cashAfter = state.cash - marginEur;
 if (cashAfter < nav * CASH_FLOOR_PCT) {
@@ -326,36 +319,6 @@ if (isHeatmapEntry && !isHeatmapLong) {
   }
 }
 
-// Gate 6: SL cooldown — no re-entry within 6h of a stop_loss_hit on same symbol+side
-{
-  const SL_COOLDOWN_HOURS = 6;
-  const ledgerPath = path.join(__dirname, '../../trading/execution/portfolio/trade_ledger.jsonl');
-  if (fs.existsSync(ledgerPath)) {
-    try {
-      const lines = fs.readFileSync(ledgerPath, 'utf8').trim().split('\n').filter(Boolean);
-      const cutoff = new Date(Date.now() - SL_COOLDOWN_HOURS * 3_600_000);
-      let recentSLEvent = null;
-      for (let i = lines.length - 1; i >= Math.max(0, lines.length - 300); i--) {
-        try {
-          const e = JSON.parse(lines[i]);
-          if (e.event === 'close' && e.symbol === symbol && e.side === side &&
-              e.reason === 'stop_loss_hit' && new Date(e.ts) > cutoff) {
-            recentSLEvent = e;
-            break;
-          }
-        } catch { /* skip malformed line */ }
-      }
-      if (recentSLEvent) {
-        const hrsAgo   = ((Date.now() - new Date(recentSLEvent.ts).getTime()) / 3_600_000).toFixed(1);
-        const unblockAt = new Date(new Date(recentSLEvent.ts).getTime() + SL_COOLDOWN_HOURS * 3_600_000)
-          .toISOString().slice(0, 16).replace('T', ' ');
-        policyErrors.push(
-          `sl_cooldown: ${symbol} ${side} SL hit ${hrsAgo}h ago — cooldown ${SL_COOLDOWN_HOURS}h, re-entry blocked until ${unblockAt} UTC`
-        );
-      }
-    } catch { /* non-fatal: if ledger unreadable, skip cooldown check */ }
-  }
-}
 
 if (policyErrors.length) {
   for (const e of policyErrors) process.stderr.write(JSON.stringify({ error: 'policy_gate_failed', detail: e }) + '\n');

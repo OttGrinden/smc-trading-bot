@@ -30,7 +30,7 @@ const startTime   = Date.now();
 
 // Scalp-Only-Mode: smc_detector und level_entry liefern nur Monitoring-Signale,
 // keine auto_open für Swing-Trades. Nur smc_scalp_detector.py → scalp_open.mjs ist aktiv.
-const SCALP_ONLY_MODE = true;
+const SCALP_ONLY_MODE = false;
 
 function step(scriptName, label) {
   const scriptPath = join(SCRIPTS_DIR, scriptName);
@@ -420,7 +420,7 @@ const macroAlignedLevelSignals = cleanLevelSignals.filter(sig => {
 
 // 6. SMC Dispatch
 // FNG ≤ 25 (Extreme Fear) → LONG-Signale blockieren; SHORT-Signale passieren
-const FNG_LONG_MIN = 25;
+const FNG_LONG_MIN = 10;
 const smc8only = smcSignalsFiltered.filter(s => s.score === 8);
 const smc9plus = smcSignalsFiltered.filter(s => s.score >= 9).filter(sig => {
   if (sig.side === 'long' && fngValue !== null && fngValue <= FNG_LONG_MIN) {

@@ -31,8 +31,6 @@ _CACHE_DIR = _HERE.parent / 'trading' / 'cache'
 _DEDUP_PATH = _CACHE_DIR / 'scalp_pin_dedup.json'
 _DEDUP_TTL  = 1800  # 30 min — same pin_ts won't re-fire within this window
 
-# Filter thresholds
-MIN_BUY_SELL_RATIO = 0.80  # skip LONG if sell pressure dominates (ratio < 0.80)
 
 
 def _load_heatmap(sym: str) -> dict:
@@ -157,21 +155,6 @@ for sym in SYMBOLS:
         hm_bias      = hm.get('bias', 'unknown')
         squeeze      = hm.get('squeeze_potential', '')
         near_buy_usd = hm.get('near_buy_notional_usd', 0)
-
-        if bs_ratio is not None and bs_ratio < MIN_BUY_SELL_RATIO:
-            print(json.dumps({
-                'info': 'scalp_skip_heatmap', 'symbol': sym,
-                'bs_ratio': round(bs_ratio, 3), 'threshold': MIN_BUY_SELL_RATIO,
-                'reason': 'sell pressure dominates — LONG scalp skipped',
-            }), file=sys.stderr)
-            continue
-
-        if hm_bias == 'bearish':
-            print(json.dumps({
-                'info': 'scalp_skip_heatmap_bias', 'symbol': sym, 'bias': hm_bias,
-                'reason': 'heatmap bias bearish — LONG scalp skipped',
-            }), file=sys.stderr)
-            continue
 
         # ── 15m Intermediate Gate ─────────────────────────────────────────────────
         # Backtest-validated: +3.4% aggregate WR (ETH +4.5%, XRP +5.4%, BNB rescues to BE)

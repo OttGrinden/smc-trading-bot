@@ -15,7 +15,7 @@ Gate-Kaskade (fest, keine KI-Interpretation):
        Notional muss bekannt und > 0 sein (fail-closed, nicht Score-8-Fallback)
   G10: 15m LSOB-Sweep: Wick jenseits 882-Level, Schlusskurs kehrt zurueck
        (15m darf Bias und Level NICHT bestimmen -- nur Bestaetigung)
-  G11: Kein Duplikat / max MAX_LEVEL_POSITIONS aktive Level-Positionen
+  G11: Kein Duplikat (kein Position-Cap — Cash-Floor ist das einzige Limit)
   G12: Netto-RRR nach Gebuehren/Slippage >= MIN_NET_RRR
        fail-closed: kein Signal wenn MIN_NET_RRR None oder unterschritten
 
@@ -57,7 +57,6 @@ FIB_882             = 0.882
 APPROACH_ATR_FACTOR = 0.5    # G8: Preis innerhalb 0.5 ATR vom Level = Trigger
 LIQ_ATR_FACTOR      = 0.5    # G9: Liq-Cluster innerhalb 0.5 ATR hinter Level
 SWEEP_LOOKBACK_15M  = 4      # G10: letzte 4 x 15m = 1h Fenster fuer LSOB-Check
-MAX_LEVEL_POSITIONS = 2      # G11: gesamt aktive Level-Positionen
 LIQ_MAX_AGE_MIN     = 20     # G6/G7: Heatmap-Alter-Schwelle (Minuten)
 LIQ_SCORE9_THRESHOLD = 5_000_000  # Score 9 ab diesem Cluster-Notional (USD)
 PIVOT_LEN_D         = 2      # Daily: 5-Bar-Fraktal
@@ -732,13 +731,6 @@ def main() -> None:
         if not check_lsob_sweep(candles_15m, fib_882, direction):
             gate_reject(symbol, 'g10_15m_lsob_sweep_pending',
                         fib_882=fib_882, direction=direction)
-            continue
-
-        # G11: Max-Positionen-Guard
-        if open_positions + signals_this_run >= MAX_LEVEL_POSITIONS:
-            gate_reject(symbol, 'g11_max_positions',
-                        active=open_positions + signals_this_run,
-                        max=MAX_LEVEL_POSITIONS)
             continue
 
         # SL / TP berechnen (wird fuer G12 benoetigt)
