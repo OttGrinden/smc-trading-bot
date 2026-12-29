@@ -272,6 +272,6 @@ process.stdout.write(JSON.stringify({
     cash:                 state.cash,
     cash_pct:             +(state.cash / state.equity_nav * 100).toFixed(1),
     open_positions_count: state.open_positions.length,
-    scalp_positions:      openScalps.length + 1,
+    scalp_positions:      state.open_positions.filter(p => p.strategy === 'ob_scalp').length,
   },
 }, null, 2) + '\n');
